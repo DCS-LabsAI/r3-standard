@@ -1,0 +1,21 @@
+{
+  "name": "r3-reference",
+  "private": true,
+  "version": "0.1.0",
+  "description": "R+3 Tamper-Evident Audit Export — reference implementation",
+  "scripts": {
+    "test": "tsx test/r3-regression.ts",
+    "anchor": "tsx anchor/anchor.ts"
+  },
+  "dependencies": {
+    "@noble/ed25519": "^2.1.0",
+    "@noble/hashes": "1.4.0",
+    "json-canonicalize": "^1.0.6"
+  },
+  "optionalDependencies": {
+    "viem": "^2.21.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.16.0"
+  }
+}
