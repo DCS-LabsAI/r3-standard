@@ -50,9 +50,22 @@ function sortReceipts(receipts: any[]): any[] {
   });
 }
 
+const GENESIS_PREV = "0x" + "0".repeat(64);
+
 export async function verifyBundle(
   bundle: any,
-  opts: { receipts?: any[]; prevBundle?: any } = {}
+  opts: {
+    receipts?: any[];
+    prevBundle?: any;
+    /** Trusted/anchored predecessor hash, used when the full predecessor
+     *  bundle is unavailable but its hash is known from a trusted source. */
+    prevBundleHash?: string;
+    /** Audit-grade mode. When true, a non-genesis bundle MUST be supplied a
+     *  predecessor (full bundle or trusted prevBundleHash) and the
+     *  prev_bundle_hash MUST chain correctly, else verification fails. This
+     *  closes the history-fork / rollback gap. */
+    requirePredecessor?: boolean;
+  } = {}
 ): Promise<VerifyResult> {
   const checks: VerifyResult["checks"] = [];
   const add = (name: string, ok: boolean, detail: string) =>
@@ -100,7 +113,12 @@ export async function verifyBundle(
   add("operator signature", sigOk, sigOk ? "ed25519 over header · valid" : "INVALID — header was altered or wrong key");
 
   // 4. Sequence + prev-hash linkage
+  const isGenesis =
+    bundle.header.sequence === 1 &&
+    bundle.header.prev_bundle_hash === GENESIS_PREV;
+
   if (opts.prevBundle) {
+    // Full predecessor supplied — verify sequence AND prev-hash linkage.
     const seqOk = bundle.header.sequence === opts.prevBundle.header.sequence + 1;
     const prevHash = toHex(
       sha256(new TextEncoder().encode(canonicalize(opts.prevBundle)))
@@ -113,12 +131,36 @@ export async function verifyBundle(
         ? `monotonic · #${bundle.header.sequence} links to #${opts.prevBundle.header.sequence}`
         : `BROKEN CHAIN — seq ${bundle.header.sequence} / prev #${opts.prevBundle.header.sequence}, prev-hash ${linkOk ? "ok" : "mismatch"}`
     );
+  } else if (opts.prevBundleHash) {
+    // Only a trusted/anchored predecessor hash supplied — verify linkage.
+    const linkOk =
+      bundle.header.prev_bundle_hash.toLowerCase() ===
+      opts.prevBundleHash.toLowerCase();
+    add(
+      "sequence",
+      linkOk,
+      linkOk
+        ? `prev-hash links to trusted/anchored predecessor #${bundle.header.sequence - 1}`
+        : `BROKEN CHAIN — prev_bundle_hash does not match the trusted/anchored predecessor hash (history fork / rollback)`
+    );
+  } else if (opts.requirePredecessor) {
+    // Strict / audit-grade mode with NO predecessor supplied.
+    if (isGenesis) {
+      add("sequence", true, "genesis bundle (#1) — all-zero predecessor accepted in strict mode");
+    } else {
+      add(
+        "sequence",
+        false,
+        `STRICT MODE — predecessor required but not supplied for non-genesis bundle #${bundle.header.sequence}; ` +
+          `cannot rule out a history fork / rollback. Pass --prev or a trusted prevBundleHash.`
+      );
+    }
   } else {
-    const genesis = bundle.header.prev_bundle_hash === "0x" + "0".repeat(64);
+    // Lenient default — unchanged behaviour.
     add(
       "sequence",
       true,
-      genesis ? "genesis bundle (#1, no predecessor)" : "prev bundle not supplied — chain link unchecked"
+      isGenesis ? "genesis bundle (#1, no predecessor)" : "prev bundle not supplied — chain link unchecked"
     );
   }
 
@@ -153,6 +195,20 @@ export async function verifyBundle(
   return { ok, checks };
 }
 
+/**
+ * Audit-grade verification. Identical to verifyBundle but with
+ * requirePredecessor forced on: a non-genesis bundle MUST be accompanied by
+ * its predecessor (full bundle or trusted prevBundleHash) and chain
+ * correctly, otherwise verification fails. Use this for regulator / auditor
+ * verification where history-fork and rollback attacks must be detected.
+ */
+export async function verifyBundleStrict(
+  bundle: any,
+  opts: { receipts?: any[]; prevBundle?: any; prevBundleHash?: string } = {}
+): Promise<VerifyResult> {
+  return verifyBundle(bundle, { ...opts, requirePredecessor: true });
+}
+
 // ── CLI ──────────────────────────────────────────────────────────────
 
 if (require.main === module) {
@@ -167,9 +223,11 @@ if (require.main === module) {
     const bundlePath = args[0];
     const receiptsDir = get("receipts");
     const prevPath = get("prev");
+    const prevHash = get("prev-hash");
+    const strict = args.includes("--strict");
 
     if (!bundlePath) {
-      console.error("Usage: r3-verify <bundle.json> [--receipts <dir>] [--prev <prev.json>]");
+      console.error("Usage: r3-verify <bundle.json> [--receipts <dir>] [--prev <prev.json>] [--prev-hash <0xhex>] [--strict]");
       process.exit(1);
     }
 
@@ -188,7 +246,12 @@ if (require.main === module) {
       ? JSON.parse(await readFile(prevPath, "utf-8"))
       : undefined;
 
-    const result = await verifyBundle(bundle, { receipts, prevBundle });
+    const result = await verifyBundle(bundle, {
+      receipts,
+      prevBundle,
+      prevBundleHash: prevHash,
+      requirePredecessor: strict,
+    });
 
     for (const c of result.checks) {
       const mark = c.ok ? "[ ok ]" : "[fail]";
